@@ -1,0 +1,60 @@
+name: Backfill early pre-releases
+
+# Manual trigger only. Creates release entries for the early versions listed in
+# CHANGELOG.md (0.1.0 to 0.1.4), all marked as pre-release. Versions that
+# already have a release are skipped, so it is safe to run twice.
+# Run this once BEFORE "Build and Release APK", so the next build becomes 0.1.5.
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: "Versions to create, oldest first, separated by spaces"
+        required: false
+        default: "0.1.0 0.1.1 0.1.2 0.1.3 0.1.4"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      VERSIONS: ${{ inputs.versions }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create history entries
+        run: |
+          for V in $VERSIONS; do
+            V="${V#v}"
+            TAG="v$V"
+            if gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+              echo "$TAG already exists, skipping"
+              continue
+            fi
+            BODY="$(awk -v v="$V" '
+              /^## / { if (on) exit; on = ($2 == v || $2 == "v" v); next }
+              on { print }' CHANGELOG.md)"
+            if [ -z "$(echo "$BODY" | tr -d '[:space:]')" ]; then
+              echo "No CHANGELOG.md section for $V, skipping"
+              continue
+            fi
+            {
+              echo "## JoyCon Mouse $TAG"
+              echo
+              echo "Early version, listed for history. No APK was kept for it, so install the newest release instead."
+              echo
+              echo "$BODY"
+            } > "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" \
+              --repo "$REPO" \
+              --prerelease \
+              --target "$GITHUB_SHA" \
+              --title "JoyCon Mouse $TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+            echo "Created $TAG"
+            sleep 2   # keeps the releases in version order
+          done
